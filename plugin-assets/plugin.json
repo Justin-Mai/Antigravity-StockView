@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-stockview",
+  "displayName": "股票盯盘",
+  "version": "1.0.0",
+  "description": "A股 / ETF / 港股 / 美股 / 加密货币实时行情盯盘插件，内置交互式自选股看板、分时图、前复权日/周/月K线（含MA均线与缩放）、多分组管理、买卖目标价提醒与配套CLI。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Justin-Mai",
+    "url": "https://github.com/Justin-Mai"
+  },
+  "repository": "https://github.com/Justin-Mai/Antigravity-StockView",
+  "suggestedPrompts": [
+    "打开股票盯盘面板查看我的自选股实时行情",
+    "把贵州茅台、小米集团、AAPL 和 BTC 加入自选股并查看现价",
+    "给紫金矿业设置买入目标价和卖出目标价提醒"
+  ]
+}
