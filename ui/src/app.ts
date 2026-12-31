@@ -106,6 +106,18 @@ interface KlineResult {
   error: string | null;
 }
 
+const ICON_BRAND = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+  <rect x="3" y="13" width="3.5" height="6" rx="1" fill="#10b981"/>
+  <rect x="10.2" y="9" width="3.5" height="10" rx="1" fill="#f43f5e"/>
+  <rect x="17.5" y="5" width="3.5" height="14" rx="1" fill="#f43f5e"/>
+  <path d="M4.5 11.5L11.5 6.5L19 3.5" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
+const ICON_SEARCH = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
+const ICON_SUN = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>`;
+const ICON_MOON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+const ICON_REFRESH = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>`;
+
 const app = new App({ name: "Antigravity-StockView", version: "1.0.0" }, {});
 
 let state: DashboardState | null = null;
@@ -196,7 +208,6 @@ function ingestState(next: DashboardState, trackFlash = true): void {
   state = next;
   countdown = next.prefs.refreshIntervalSec || 10;
   applyEffectiveTheme();
-  // Avoid destroying #search-input while user is typing or composing IME
   if (searchOpen && document.activeElement?.id === "search-input") {
     renderSearchResultsOnly();
     return;
@@ -299,7 +310,14 @@ function formatTriggerBadge(row: QuoteRow): string {
   if (row.trigger === "buy") return `<span class="trig-badge trig-buy">${msg.trigBuy}</span>`;
   if (row.trigger === "sell") return `<span class="trig-badge trig-sell">${msg.trigSell}</span>`;
   if (row.trigger === "wait") return `<span class="trig-badge trig-wait">${msg.trigWait}</span>`;
-  return `<span class="trig-none">-</span>`;
+  return `<span class="trig-none">—</span>`;
+}
+
+function formatTargetHint(row: QuoteRow): string {
+  const parts: string[] = [];
+  if (row.buyPrice !== undefined) parts.push(`买${fmtPrice(row.buyPrice)}`);
+  if (row.sellPrice !== undefined) parts.push(`卖${fmtPrice(row.sellPrice)}`);
+  return parts.length ? `<span class="trig-hint num">${parts.join(" / ")}</span>` : "";
 }
 
 function allWatchedCodes(): Set<string> {
@@ -314,25 +332,23 @@ function renderSearchResultsHtml(): string {
   const msg = t();
   const watched = allWatchedCodes();
   if (searchLoading) {
-    return `<div class="empty" style="padding:12px">${esc(msg.searching)}</div>`;
+    return `<div class="empty" style="padding:14px">${esc(msg.searching)}</div>`;
   }
   if (searchQuery.trim() && searchResults.length === 0) {
-    return `<div class="empty" style="padding:12px">${esc(msg.noSearchResults)}</div>`;
+    return `<div class="empty" style="padding:14px">${esc(msg.noSearchResults)}</div>`;
   }
   return searchResults
     .map((item) => {
       const exists = watched.has(item.code);
       return `
         <div class="search-item">
-          <div>
+          <div class="search-item-info">
+            <span class="mkt-badge ${item.market}">${marketLabel(item.market)}</span>
             <span class="sym-name">${esc(item.name)}</span>
-            <span class="sym-sub" style="display:inline-flex;margin-left:6px">
-              <span class="mkt-badge ${item.market}">${marketLabel(item.market)}</span>
-              ${esc(item.displayCode)}
-            </span>
+            <span class="sym-sub num">${esc(item.displayCode)}</span>
           </div>
           <button class="btn btn-sm ${exists ? "" : "btn-primary"}" data-action="add-symbol" data-code="${esc(item.code)}" data-name="${esc(item.name)}" ${exists ? "disabled" : ""}>
-            ${exists ? esc(msg.added) : esc(msg.add)}
+            ${exists ? `✓ ${esc(msg.added)}` : `+ ${esc(msg.add)}`}
           </button>
         </div>
       `;
@@ -363,13 +379,50 @@ function renderSearchResultsOnly(): void {
 function renderListView(st: DashboardState): string {
   const msg = t();
   const { quotes, groups } = st;
+  const { summary } = quotes;
+  const liveTotal = Math.max(summary.up + summary.down + summary.flat, 1);
+  const upPct = (summary.up / liveTotal) * 100;
+  const flatPct = (summary.flat / liveTotal) * 100;
+  const downPct = (summary.down / liveTotal) * 100;
+  const triggeredTotal = summary.buyTriggered + summary.sellTriggered;
+
+  const closed = isAfterMarketClose();
+  const aiBarHtml = canSendMessage
+    ? `
+      <div class="ai-bar">
+        <button class="ai-chip" data-action="ai-prompt" data-kind="market" ${aiBusy ? "disabled" : ""}>${esc(msg.aiMarket)}</button>
+        <button class="ai-chip" data-action="ai-prompt" data-kind="review" ${aiBusy || !closed ? "disabled" : ""} title="${closed ? "" : esc(msg.aiNotClosed)}">${esc(msg.aiDailyReview)}</button>
+        <button class="ai-chip" data-action="ai-prompt" data-kind="limitup" ${aiBusy ? "disabled" : ""}>${esc(msg.aiLimitUp)}</button>
+      </div>
+    `
+    : "";
+
+  const pulseStripHtml = `
+    <div class="pulse-strip">
+      <div class="breadth-box">
+        <div class="breadth-bar" title="涨 ${summary.up} / 平 ${summary.flat} / 跌 ${summary.down}">
+          <div class="breadth-up" style="width:${upPct.toFixed(1)}%"></div>
+          <div class="breadth-flat" style="width:${flatPct.toFixed(1)}%"></div>
+          <div class="breadth-down" style="width:${downPct.toFixed(1)}%"></div>
+        </div>
+        <div class="breadth-stats num">
+          <span class="up">${summary.up}↑</span>
+          <span class="down">${summary.down}↓</span>
+          <span class="flat">${summary.flat}平</span>
+        </div>
+        ${triggeredTotal > 0 ? `<span class="alert-pill">🔔 ${triggeredTotal} 触发</span>` : ""}
+      </div>
+      ${aiBarHtml}
+    </div>
+  `;
 
   const groupTabsHtml = groups
     .map(
       (g, i) => `
       <button class="group-tab ${i === quotes.groupIndex ? "active" : ""}" draggable="true" data-action="select-group" data-idx="${i}" title="拖动可调整分组顺序">
+        <span class="group-grip">⋮⋮</span>
         <span>${esc(g.name)}</span>
-        <span class="group-count">${g.symbols.length}</span>
+        <span class="group-count num">${g.symbols.length}</span>
       </button>
     `,
     )
@@ -378,7 +431,8 @@ function renderListView(st: DashboardState): string {
   const searchDrawerHtml = searchOpen
     ? `
       <div class="search-panel">
-        <div class="search-input-row">
+        <div class="search-input-wrap">
+          <span class="search-icon">${ICON_SEARCH}</span>
           <input id="search-input" type="text" value="${esc(searchQuery)}" placeholder="${esc(msg.searchPlaceholder)}" autocomplete="off" />
           <button class="btn btn-sm" data-action="close-search">${esc(msg.close)}</button>
         </div>
@@ -404,38 +458,30 @@ function renderListView(st: DashboardState): string {
             const flashCls = flash === "up" ? "flash-up" : flash === "down" ? "flash-down" : "";
             return `
               <div class="stock-row ${flashCls}" data-action="open-detail" data-code="${esc(row.code)}">
-                <div>
+                <div class="sym-cell">
                   <div class="sym-name">${esc(row.name)}</div>
                   <div class="sym-sub">
                     <span class="mkt-badge ${row.market}">${marketLabel(row.market)}</span>
-                    <span>${esc(row.displayCode)}</span>
+                    <span class="num">${esc(row.displayCode)}</span>
                   </div>
                 </div>
                 <div>${renderSparklineSvg(row.minutes, row.changePercent)}</div>
                 <div class="price-col">
-                  <div class="price-main ${cls}">${row.live ? fmtPrice(row.price) : "--"}</div>
-                  <div class="price-pct ${cls}">${pctStr}</div>
+                  <div class="price-main num ${cls}">${row.live ? fmtPrice(row.price) : "--"}</div>
+                  <span class="pct-pill num ${cls}">${pctStr}</span>
                 </div>
-                <div class="trigger-col">${formatTriggerBadge(row)}</div>
-                <button class="btn btn-ghost btn-sm" title="Remove" data-action="remove-symbol" data-code="${esc(row.code)}" style="padding:2px 5px">×</button>
+                <div class="trigger-col">
+                  ${formatTriggerBadge(row)}
+                  ${formatTargetHint(row)}
+                </div>
+                <button class="btn btn-ghost btn-sm row-remove" title="Remove" data-action="remove-symbol" data-code="${esc(row.code)}" style="padding:2px 5px">×</button>
               </div>
             `;
           })
           .join("");
 
-  const closed = isAfterMarketClose();
-  const aiBarHtml = canSendMessage
-    ? `
-      <div class="ai-bar">
-        <button class="ai-chip" data-action="ai-prompt" data-kind="market" ${aiBusy ? "disabled" : ""}>${esc(msg.aiMarket)}</button>
-        <button class="ai-chip" data-action="ai-prompt" data-kind="review" ${aiBusy || !closed ? "disabled" : ""} title="${closed ? "" : esc(msg.aiNotClosed)}">${esc(msg.aiDailyReview)}</button>
-        <button class="ai-chip" data-action="ai-prompt" data-kind="limitup" ${aiBusy ? "disabled" : ""}>${esc(msg.aiLimitUp)}</button>
-      </div>
-    `
-    : "";
-
   return `
-    ${aiBarHtml}
+    ${pulseStripHtml}
     <div class="group-bar">
       <div class="group-tabs">
         ${groupTabsHtml}
@@ -478,6 +524,16 @@ function renderDetailView(st: DashboardState, code: string): string {
       ? `${row.changePercent > 0 ? "+" : ""}${row.changePercent.toFixed(2)}%`
       : "--";
 
+  const hasRange =
+    row.live &&
+    row.high !== undefined &&
+    row.low !== undefined &&
+    row.price !== undefined &&
+    row.high > row.low;
+  const rangePos = hasRange
+    ? Math.max(0, Math.min(100, ((row.price! - row.low!) / (row.high! - row.low!)) * 100))
+    : 50;
+
   const ma = st.prefs.ma;
   const isKline = chartTab !== "minute";
 
@@ -494,43 +550,67 @@ function renderDetailView(st: DashboardState, code: string): string {
     </div>
 
     <div class="detail-quote-card">
-      <div class="detail-price-row">
-        <div>
-          <div style="display:flex;align-items:center;gap:7px">
-            <span style="font-size:17px;font-weight:700">${esc(row.name)}</span>
+      <div class="detail-top">
+        <div class="detail-title">
+          <div class="detail-name-row">
+            <span class="detail-name">${esc(row.name)}</span>
             <span class="mkt-badge ${row.market}">${marketLabel(row.market)}</span>
-            <span style="font-family:var(--mono);font-size:12px;color:var(--text-secondary)">${esc(row.displayCode)}</span>
             ${formatTriggerBadge(row)}
           </div>
+          <div class="sym-sub num">${esc(row.code)}</div>
         </div>
-        <div style="text-align:right">
-          <div class="detail-price ${cls}">${row.live ? fmtPrice(row.price) : "--"}</div>
-          <div class="price-pct ${cls}">${chgAmt} (${chgPct})</div>
+        <div class="detail-price-box">
+          <div class="detail-price num ${cls}">${row.live ? fmtPrice(row.price) : "--"}</div>
+          <div class="detail-delta-row">
+            <span class="num ${cls}">${chgAmt}</span>
+            <span class="pct-pill num ${cls}">${chgPct}</span>
+          </div>
         </div>
       </div>
 
+      ${
+        hasRange
+          ? `
+          <div class="range-wrap">
+            <span class="num down">${fmtPrice(row.low)}</span>
+            <div class="range-track">
+              <div class="range-fill" style="width:${rangePos.toFixed(1)}%"></div>
+              <div class="range-thumb" style="left:${rangePos.toFixed(1)}%"></div>
+            </div>
+            <span class="num up">${fmtPrice(row.high)}</span>
+          </div>
+        `
+          : ""
+      }
+
       <div class="detail-stats">
-        <div class="stat-item"><span class="stat-label">${esc(msg.high)}</span><span class="stat-val up">${fmtPrice(row.high)}</span></div>
-        <div class="stat-item"><span class="stat-label">${esc(msg.low)}</span><span class="stat-val down">${fmtPrice(row.low)}</span></div>
-        <div class="stat-item"><span class="stat-label">${esc(msg.volume)}</span><span class="stat-val">${fmtCompact(row.volume)}</span></div>
-        <div class="stat-item"><span class="stat-label">${esc(msg.amount)}</span><span class="stat-val">${fmtCompact(row.amount)}</span></div>
+        <div class="stat-item"><span class="stat-label">${esc(msg.high)}</span><span class="stat-val num up">${fmtPrice(row.high)}</span></div>
+        <div class="stat-item"><span class="stat-label">${esc(msg.low)}</span><span class="stat-val num down">${fmtPrice(row.low)}</span></div>
+        <div class="stat-item"><span class="stat-label">${esc(msg.volume)}</span><span class="stat-val num">${fmtCompact(row.volume)}</span></div>
+        <div class="stat-item"><span class="stat-label">${esc(msg.amount)}</span><span class="stat-val num">${fmtCompact(row.amount)}</span></div>
       </div>
 
       <div class="target-row">
-        <div class="target-box" data-action="edit-target" data-side="buy">
-          <span style="color:var(--down);font-size:11px;font-weight:600">${esc(msg.buyTarget)}</span>
+        <div class="target-box ${row.trigger === "buy" ? "hit-buy" : ""}" data-action="edit-target" data-side="buy">
+          <div class="target-label">
+            <strong class="down">${esc(msg.buyTarget)}</strong>
+            <span>价格 ≤ 目标价触发</span>
+          </div>
           ${
             editingTarget === "buy"
-              ? `<input id="target-input" type="number" step="0.01" value="${row.buyPrice ?? ""}" placeholder="0.00" />`
-              : `<span style="font-family:var(--mono);font-weight:600">${row.buyPrice !== undefined ? fmtPrice(row.buyPrice) : esc(msg.unset)}</span>`
+              ? `<input id="target-input" class="num" type="number" step="0.01" value="${row.buyPrice ?? ""}" placeholder="0.00" />`
+              : `<span class="num" style="font-weight:700;font-size:13.5px">${row.buyPrice !== undefined ? fmtPrice(row.buyPrice) : esc(msg.unset)}</span>`
           }
         </div>
-        <div class="target-box" data-action="edit-target" data-side="sell">
-          <span style="color:var(--up);font-size:11px;font-weight:600">${esc(msg.sellTarget)}</span>
+        <div class="target-box ${row.trigger === "sell" ? "hit-sell" : ""}" data-action="edit-target" data-side="sell">
+          <div class="target-label">
+            <strong class="up">${esc(msg.sellTarget)}</strong>
+            <span>价格 ≥ 目标价触发</span>
+          </div>
           ${
             editingTarget === "sell"
-              ? `<input id="target-input" type="number" step="0.01" value="${row.sellPrice ?? ""}" placeholder="0.00" />`
-              : `<span style="font-family:var(--mono);font-weight:600">${row.sellPrice !== undefined ? fmtPrice(row.sellPrice) : esc(msg.unset)}</span>`
+              ? `<input id="target-input" class="num" type="number" step="0.01" value="${row.sellPrice ?? ""}" placeholder="0.00" />`
+              : `<span class="num" style="font-weight:700;font-size:13.5px">${row.sellPrice !== undefined ? fmtPrice(row.sellPrice) : esc(msg.unset)}</span>`
           }
         </div>
       </div>
@@ -548,13 +628,15 @@ function renderDetailView(st: DashboardState, code: string): string {
           isKline
             ? `
             <div class="ma-controls">
-              <button class="btn btn-sm" data-action="zoom-in" title="Zoom in">+</button>
-              <button class="btn btn-sm" data-action="zoom-out" title="Zoom out">−</button>
-              <button class="btn btn-sm" data-action="zoom-reset">${esc(msg.resetZoom)}</button>
-              <button class="ma-pill ${ma.ma5 ? "on" : ""}" style="color:var(--ma5)" data-action="toggle-ma" data-ma="ma5">MA5</button>
-              <button class="ma-pill ${ma.ma10 ? "on" : ""}" style="color:var(--ma10)" data-action="toggle-ma" data-ma="ma10">MA10</button>
-              <button class="ma-pill ${ma.ma20 ? "on" : ""}" style="color:var(--ma20)" data-action="toggle-ma" data-ma="ma20">MA20</button>
-              <button class="ma-pill ${ma.ma60 ? "on" : ""}" style="color:var(--ma60)" data-action="toggle-ma" data-ma="ma60">MA60</button>
+              <div class="zoom-group">
+                <button data-action="zoom-in" title="Zoom in">+</button>
+                <button data-action="zoom-out" title="Zoom out">−</button>
+                <button data-action="zoom-reset">${esc(msg.resetZoom)}</button>
+              </div>
+              <button class="ma-pill num ${ma.ma5 ? "on" : ""}" style="color:var(--ma5)" data-action="toggle-ma" data-ma="ma5">MA5</button>
+              <button class="ma-pill num ${ma.ma10 ? "on" : ""}" style="color:var(--ma10)" data-action="toggle-ma" data-ma="ma10">MA10</button>
+              <button class="ma-pill num ${ma.ma20 ? "on" : ""}" style="color:var(--ma20)" data-action="toggle-ma" data-ma="ma20">MA20</button>
+              <button class="ma-pill num ${ma.ma60 ? "on" : ""}" style="color:var(--ma60)" data-action="toggle-ma" data-ma="ma60">MA60</button>
             </div>
           `
             : ""
@@ -578,28 +660,28 @@ function render(): void {
     return;
   }
 
-  const { summary, updatedAt } = state.quotes;
+  const { updatedAt } = state.quotes;
   const effectiveTheme = state.prefs.theme === "auto" ? hostTheme : state.prefs.theme;
-  const themeIcon = effectiveTheme === "dark" ? "☀️" : "🌙";
+  const themeIcon = effectiveTheme === "dark" ? ICON_SUN : ICON_MOON;
   const timeStr = new Date(updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   root.innerHTML = `
     <div class="app">
       <header class="header">
         <div class="brand">
-          <div class="brand-mark">📈</div>
-          <h1>${esc(msg.brandTitle)}</h1>
-          <span class="pulse-pill">
-            <span class="up">${summary.up}↑</span>
-            <span class="down">${summary.down}↓</span>
-            <span class="flat">${summary.flat}平</span>
-          </span>
+          <div class="brand-mark">${ICON_BRAND}</div>
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <h1>${esc(msg.brandTitle)}</h1>
+              <span class="live-dot" title="实时监控中"></span>
+            </div>
+          </div>
         </div>
         <div class="header-actions">
           ${!selectedCode ? `<button class="btn btn-primary btn-sm" data-action="open-search">${esc(msg.addStock)}</button>` : ""}
-          <button class="btn btn-sm" data-action="refresh" ${refreshing ? "disabled" : ""}>⟳ ${countdown}s</button>
-          <button class="btn btn-sm" data-action="toggle-theme" title="Theme">${themeIcon}</button>
-          <select id="locale-select">
+          <button class="btn btn-sm num" data-action="refresh" ${refreshing ? "disabled" : ""}>${ICON_REFRESH}<span id="refresh-cd">${countdown}s</span></button>
+          <button class="btn btn-icon" data-action="toggle-theme" title="Theme">${themeIcon}</button>
+          <select id="locale-select" class="lang-select">
             ${LOCALE_OPTIONS.map(
               (o) => `<option value="${o.value}" ${o.value === state?.prefs.locale ? "selected" : ""}>${o.label}</option>`,
             ).join("")}
@@ -612,7 +694,7 @@ function render(): void {
       ${selectedCode ? renderDetailView(state, selectedCode) : renderListView(state)}
 
       <footer class="footer-meta">
-        <span>${esc(msg.updatedAt)} ${timeStr}</span>
+        <span class="num">${esc(msg.updatedAt)} ${timeStr}</span>
         <span>A股/ETF/港股: 腾讯财经 · 美股: 东方财富 · 加密: OKX/Gate</span>
       </footer>
     </div>
@@ -620,7 +702,6 @@ function render(): void {
 
   bindEvents();
 
-  // Render SVG chart into stage if in detail view
   if (selectedCode && !chartLoading) {
     const stage = document.getElementById("chart-stage");
     const tip = document.getElementById("chart-tooltip");
@@ -700,6 +781,14 @@ function bindEvents(): void {
     searchInput.addEventListener("input", () => {
       if (isImeComposing) return;
       scheduleSearch();
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        searchOpen = false;
+        searchQuery = "";
+        searchResults = [];
+        render();
+      }
     });
   }
 
@@ -931,8 +1020,8 @@ function startPolling(): void {
       countdown = state.prefs.refreshIntervalSec || 10;
       void refreshQuotes();
     } else if (!editingTarget && !searchOpen) {
-      const btn = document.querySelector<HTMLButtonElement>('[data-action="refresh"]');
-      if (btn) btn.textContent = `⟳ ${countdown}s`;
+      const cd = document.getElementById("refresh-cd");
+      if (cd) cd.textContent = `${countdown}s`;
     }
   }, 1000);
 }
