@@ -238,17 +238,18 @@ export async function fetchSmartbox(needle: string): Promise<Array<{ code: strin
       const name = f[2];
       const type = f[4];
       if (!code) continue;
-      if (market === "hk" && type === "GP") {
+      if ((market === "sh" || market === "sz") && (type === "GP" || type.startsWith("GP-") || type === "ETF" || type === "ZS")) {
+        rows.push({ code: market + code, name });
+      } else if (market === "hk" && (type === "GP" || type === "ETF")) {
         rows.push({ code: market + code, name });
       } else if (market === "us" && (type === "GP" || type === "ETF")) {
         const dot = code.lastIndexOf(".");
         const maybeSuffix = dot > 0 ? code.slice(dot + 1).toUpperCase() : "";
+        if (maybeSuffix === "PS") continue; // Skip OTC pink sheets unsupported by Eastmoney
         const hasExSuffix = maybeSuffix === "OQ" || maybeSuffix === "N" || maybeSuffix === "AM";
         const ticker = (hasExSuffix ? code.slice(0, dot) : code).toUpperCase();
         if (hasExSuffix) seedUSSecid(ticker, maybeSuffix);
         rows.push({ code: `us${ticker}`, name });
-      } else if ((market === "sh" || market === "sz") && type === "ETF") {
-        rows.push({ code: market + code, name });
       }
     }
     return rows;

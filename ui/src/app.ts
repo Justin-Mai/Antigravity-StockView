@@ -123,6 +123,8 @@ let searchQuery = "";
 let searchLoading = false;
 let searchResults: SearchItem[] = [];
 let searchDebounce: number | null = null;
+let isImeComposing = false;
+let searchRequestSeq = 0;
 
 let editingTarget: "buy" | "sell" | null = null;
 let toast: { kind: "ok" | "err"; text: string } | null = null;
@@ -194,6 +196,11 @@ function ingestState(next: DashboardState, trackFlash = true): void {
   state = next;
   countdown = next.prefs.refreshIntervalSec || 10;
   applyEffectiveTheme();
+  // Avoid destroying #search-input while user is typing or composing IME
+  if (searchOpen && document.activeElement?.id === "search-input") {
+    renderSearchResultsOnly();
+    return;
+  }
   render();
 }
 
@@ -303,10 +310,59 @@ function allWatchedCodes(): Set<string> {
   return set;
 }
 
+function renderSearchResultsHtml(): string {
+  const msg = t();
+  const watched = allWatchedCodes();
+  if (searchLoading) {
+    return `<div class="empty" style="padding:12px">${esc(msg.searching)}</div>`;
+  }
+  if (searchQuery.trim() && searchResults.length === 0) {
+    return `<div class="empty" style="padding:12px">${esc(msg.noSearchResults)}</div>`;
+  }
+  return searchResults
+    .map((item) => {
+      const exists = watched.has(item.code);
+      return `
+        <div class="search-item">
+          <div>
+            <span class="sym-name">${esc(item.name)}</span>
+            <span class="sym-sub" style="display:inline-flex;margin-left:6px">
+              <span class="mkt-badge ${item.market}">${marketLabel(item.market)}</span>
+              ${esc(item.displayCode)}
+            </span>
+          </div>
+          <button class="btn btn-sm ${exists ? "" : "btn-primary"}" data-action="add-symbol" data-code="${esc(item.code)}" data-name="${esc(item.name)}" ${exists ? "disabled" : ""}>
+            ${exists ? esc(msg.added) : esc(msg.add)}
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderSearchResultsOnly(): void {
+  const box = document.getElementById("search-results");
+  if (!box) return;
+  box.innerHTML = renderSearchResultsHtml();
+  box.querySelectorAll<HTMLElement>('[data-action="add-symbol"]').forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state) return;
+      const code = btn.dataset.code;
+      const name = btn.dataset.name;
+      if (!code) return;
+      const idx = state.quotes.groupIndex;
+      const next = state.groups.map((g, i) =>
+        i === idx ? { ...g, symbols: [...g.symbols, { code, name }] } : g,
+      );
+      await saveGroups(next, idx);
+      renderSearchResultsOnly();
+    });
+  });
+}
+
 function renderListView(st: DashboardState): string {
   const msg = t();
   const { quotes, groups } = st;
-  const watched = allWatchedCodes();
 
   const groupTabsHtml = groups
     .map(
@@ -326,32 +382,8 @@ function renderListView(st: DashboardState): string {
           <input id="search-input" type="text" value="${esc(searchQuery)}" placeholder="${esc(msg.searchPlaceholder)}" autocomplete="off" />
           <button class="btn btn-sm" data-action="close-search">${esc(msg.close)}</button>
         </div>
-        <div class="search-results">
-          ${
-            searchLoading
-              ? `<div class="empty" style="padding:12px">${esc(msg.searching)}</div>`
-              : searchQuery.trim() && searchResults.length === 0
-                ? `<div class="empty" style="padding:12px">${esc(msg.noSearchResults)}</div>`
-                : searchResults
-                    .map((item) => {
-                      const exists = watched.has(item.code);
-                      return `
-                        <div class="search-item">
-                          <div>
-                            <span class="sym-name">${esc(item.name)}</span>
-                            <span class="sym-sub" style="display:inline-flex;margin-left:6px">
-                              <span class="mkt-badge ${item.market}">${marketLabel(item.market)}</span>
-                              ${esc(item.displayCode)}
-                            </span>
-                          </div>
-                          <button class="btn btn-sm ${exists ? "" : "btn-primary"}" data-action="add-symbol" data-code="${esc(item.code)}" data-name="${esc(item.name)}" ${exists ? "disabled" : ""}>
-                            ${exists ? esc(msg.added) : esc(msg.add)}
-                          </button>
-                        </div>
-                      `;
-                    })
-                    .join("")
-          }
+        <div id="search-results" class="search-results">
+          ${renderSearchResultsHtml()}
         </div>
       </div>
     `
@@ -623,31 +655,51 @@ function bindEvents(): void {
   if (searchInput) {
     searchInput.focus();
     searchInput.setSelectionRange(searchInput.value.length, searchInput.value.length);
-    searchInput.addEventListener("input", () => {
+
+    const scheduleSearch = () => {
       searchQuery = searchInput.value;
       if (searchDebounce !== null) window.clearTimeout(searchDebounce);
-      if (!searchQuery.trim()) {
+      const q = searchQuery.trim();
+      if (!q) {
+        searchRequestSeq += 1;
         searchResults = [];
         searchLoading = false;
-        render();
+        renderSearchResultsOnly();
         return;
       }
       searchLoading = true;
-      render();
+      renderSearchResultsOnly();
+      const seq = ++searchRequestSeq;
       searchDebounce = window.setTimeout(async () => {
         try {
           const res = await callTool<{ rows: SearchItem[] }>("stock_app_search", {
-            query: searchQuery.trim(),
+            query: q,
             limit: 40,
           });
+          if (seq !== searchRequestSeq) return;
           searchResults = res?.rows ?? [];
         } catch {
+          if (seq !== searchRequestSeq) return;
           searchResults = [];
         } finally {
-          searchLoading = false;
-          render();
+          if (seq === searchRequestSeq) {
+            searchLoading = false;
+            renderSearchResultsOnly();
+          }
         }
-      }, 260);
+      }, 240);
+    };
+
+    searchInput.addEventListener("compositionstart", () => {
+      isImeComposing = true;
+    });
+    searchInput.addEventListener("compositionend", () => {
+      isImeComposing = false;
+      scheduleSearch();
+    });
+    searchInput.addEventListener("input", () => {
+      if (isImeComposing) return;
+      scheduleSearch();
     });
   }
 
